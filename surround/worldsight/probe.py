@@ -110,7 +110,7 @@ def probe(model, latent, full_decode):
             return out[..., aa:bb, cc:dd].contiguous()
         return hook
 
-    def roi(progressive=False, extra_halo=0):
+    def roi(progressive=False, extra_halo=0, source=None, decode=None):
         # Global front and temporal cache semantics are unchanged.
         initial = (max(0, a-extra_halo), min(h, b+extra_halo),
                    max(0, c-extra_halo), min(w+2*pad, d+extra_halo))
@@ -122,8 +122,9 @@ def probe(model, latent, full_decode):
                 handles.append(group.register_forward_hook(select(rect)))
             final = crops[-1]
         try:
-            wrapped = torch.cat((latent[..., -pad:], latent, latent[..., :pad]), -1) if pad else latent
-            out = tok.decode(wrapped)
+            z = latent if source is None else source
+            wrapped = torch.cat((z[..., -pad:], z, z[..., :pad]), -1) if pad else z
+            out = (tok.decode if decode is None else decode)(wrapped)
         finally:
             for handle in handles:
                 handle.remove()
@@ -188,4 +189,38 @@ def probe(model, latent, full_decode):
         report(stage="summary", variant=name, full_ms=fm, roi_ms=rm, decoder_speedup=fm/rm,
                full_peak_mib=max(x[1] for x in measurements["full"]),
                roi_peak_mib=max(x[1] for x in measurements[name]))
+    if os.environ.get("SURROUND_WORLDSIGHT_DIAG") == "1":
+        from .diagnostics import trace, full_precision_decoder
+        prefix = latent[:, :, :min(int(os.environ.get("SURROUND_WORLDSIGHT_DIAG_FRAMES", "2")), latent.shape[2])]
+        if prefix.shape[2] < 1:
+            raise ValueError("diagnostic latent prefix must be nonempty")
+        wrapped = torch.cat((prefix[..., -pad:], prefix, prefix[..., :pad]), -1) if pad else prefix
+        report(stage="diagnostic_start", latent_frames=prefix.shape[2])
+        base, base_trace = trace(decoder, crops, (h,w+2*pad),
+                                lambda: tok.decode(wrapped), False)
+        ref_prefix = base[...,y0:y1,x0:x1].float().cpu()
+        del base
+        reduced, reduced_trace = trace(decoder,crops,(h,w+2*pad),
+                                      lambda: roi(progressive=True,source=prefix),True)
+        compare("bf16_prefix_progressive",reduced.float().cpu(),ref_prefix)
+        del reduced, ref_prefix
+        if len(base_trace)!=len(reduced_trace):
+            raise RuntimeError("different number of trace calls")
+        mismatches = []
+        for a,b in zip(base_trace,reduced_trace):
+            if a[:3]!=b[:3]:
+                raise RuntimeError(f"trace shape or ordering mismatch {a[:3]} {b[:3]}")
+            if a[3]!=b[3]:
+                mismatches.append({"layer":a[0],"chunk":a[1],"compared_shape":a[2]})
+        report(stage="trace", compared_calls=len(base_trace),
+               mismatched_calls=len(mismatches), first_differences=mismatches[:12])
+        if os.environ.get("SURROUND_WORLDSIGHT_FP32") == "1":
+            report(stage="fp32_start")
+            with full_precision_decoder(tok.model) as decode_fp32:
+                fp = decode_fp32(wrapped)
+                fp_ref = fp[...,y0:y1,x0:x1].float().cpu()
+                del fp
+                fp_roi = roi(progressive=True, source=prefix, decode=decode_fp32)
+                compare("fp32_prefix_progressive",fp_roi.float().cpu(),fp_ref)
+                del fp_roi,fp_ref
     return full
