@@ -37,6 +37,7 @@ from cosmos_framework.model.generator.utils.data_and_condition import (
     GenerationDataClean,
 )
 from torch import nn
+from surround.worldgauge.noise import couple_noise
 from surround.point_cloud_conditioning.kv_cache import (
     BlockKvCache,
     install_kv_cache_attention,
@@ -190,6 +191,7 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
                 generator=generator,
                 **self.tensor_kwargs_fp32,
             )
+            latents = couple_noise(latents)
             cache.evict_to_window()
             velocity = partial(
                 self._cached_velocity, cache=cache, plan=plan, clean=clean, start=start
@@ -226,6 +228,7 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
                     dtype=estimate.dtype,
                     device=estimate.device,
                 )
+                noise = couple_noise(noise)
                 latents = (1 - sigmas[step + 1]) * estimate + sigmas[step + 1] * noise
         return estimate
 
@@ -343,3 +346,4 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
         out = self.denoise(net=self.net, data_batch_packed=packed, memory=kv_pass)
         kv_pass.commit()
         return out["preds_vision"][-1]
+
