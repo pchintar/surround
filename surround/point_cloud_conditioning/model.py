@@ -257,11 +257,19 @@ class PointCloudOmniMoTModel(OmniMoTModel):
         num_vision_items_per_sample: list[int] | None,
     ) -> list[torch.Tensor] | None:
         assert self._patch_size is not None
+        encode = self._encode_target
+        mode = os.environ.get("SURROUND_RENDER_ENCODER")
+        if mode:
+            from surround.worldsight.encoder import render_encode
+
+            def encode(video):
+                return render_encode(self, video, mode)
+
         return point_cloud_token_features(
             data_batch=data_batch,
             x0_tokens_vision=x0_tokens_vision,
             num_vision_items_per_sample=num_vision_items_per_sample,
-            encode=self._encode_target,
+            encode=encode,
             patch_size=self._patch_size,
             tensor_kwargs=self.tensor_kwargs_fp32,
         )
