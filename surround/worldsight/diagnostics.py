@@ -117,3 +117,80 @@ def full_precision_decoder(vae):
         torch.backends.cudnn.allow_tf32 = tf32
         torch.backends.cuda.matmul.allow_tf32 = matmul_tf32
         core.clear_decoder_cache()
+
+
+@contextmanager
+def capture_first_conv(decoder):
+    target = decoder.upsamples[0].upsamples[0].residual[2]
+    captured = {}
+    def hook(module, args, output):
+        if not captured:
+            captured["x"] = args[0].detach().clone(memory_format=torch.preserve_format)
+            captured["y"] = output.detach().clone(memory_format=torch.preserve_format)
+            captured["stride"] = tuple(args[0].stride())
+    handle = target.register_forward_hook(hook)
+    try:
+        yield captured
+    finally:
+        handle.remove()
+
+
+def containing_extent(lo,hi,size,extent,alignment=8):
+    """Centered containing interval, aligned if possible without losing support."""
+    extent = min(size,max(hi-lo,extent))
+    lower = max(0,hi-extent)
+    upper = min(lo,size-extent)
+    center = (lo+hi-extent)//2
+    start = min(upper,max(lower,(center//alignment)*alignment))
+    return start,start+extent
+
+
+@torch.no_grad()
+def screen_first_conv(decoder, captured, crop, report):
+    """Screen on captured identical BF16 inputs against untouched full output.
+    These tests are not an end-to-end exactness or speed claim.
+    """
+    target = decoder.upsamples[0].upsamples[0].residual[2]
+    x,y = captured["x"],captured["y"]
+    h,w = x.shape[-2:]
+    a,b,c,d = crop
+    v = shrink(crop,(h,w))
+    y0,y1,x0,x1 = v
+    ref = y[...,y0:y1,x0:x1]
+    report(stage="conv_screen_start", input_shape=list(x.shape),
+           input_stride=captured["stride"], dtype=str(x.dtype),
+           cudnn_benchmark=torch.backends.cudnn.benchmark,
+           cudnn_deterministic=torch.backends.cudnn.deterministic)
+    regions = [crop]
+    for hh,ww in [(b-a,64),(h,64),(h,80),(h,96),(h,112),(h,128),
+                  (b-a,w),(h,w),(b-a,80),(b-a,96)]:
+        yy=containing_extent(a,b,h,hh)
+        xx=containing_extent(c,d,w,ww)
+        regions.append((*yy,*xx))
+    regions=list(dict.fromkeys(regions))
+    flags=(torch.backends.cudnn.deterministic,torch.backends.cudnn.benchmark)
+    results=[]
+    try:
+        for policy in ("default","deterministic"):
+            if policy=="deterministic":
+                torch.backends.cudnn.deterministic=True
+                torch.backends.cudnn.benchmark=False
+            for rect in regions:
+                aa,bb,cc,dd=rect
+                for layout in ("contiguous","channels_last_3d"):
+                    z=x[...,aa:bb,cc:dd].contiguous(memory_format=(
+                        torch.contiguous_format if layout=="contiguous" else torch.channels_last_3d))
+                    out=target(z,None)[...,y0-aa:y1-aa,x0-cc:x1-cc]
+                    mismatch=torch.count_nonzero(out!=ref).item()
+                    err=(out.float()-ref.float()).abs().max().item()
+                    row=dict(policy=policy,layout=layout,rect=rect,
+                             area_fraction=(bb-aa)*(dd-cc)/(h*w),
+                             mismatches=mismatch,max_abs=err)
+                    results.append(row)
+    finally:
+        torch.backends.cudnn.deterministic,torch.backends.cudnn.benchmark=flags
+    exact=sorted((r for r in results if r["mismatches"]==0),key=lambda r:r["area_fraction"])
+    best=sorted(results,key=lambda r:(r["mismatches"],r["area_fraction"]))
+    report(stage="conv_screen",compared_values=ref.numel(),variants=len(results),
+           exact_variants=exact,best_variants=best[:8],
+           tight_crop_variants=[r for r in results if r["rect"]==crop])

@@ -190,14 +190,15 @@ def probe(model, latent, full_decode):
                full_peak_mib=max(x[1] for x in measurements["full"]),
                roi_peak_mib=max(x[1] for x in measurements[name]))
     if os.environ.get("SURROUND_WORLDSIGHT_DIAG") == "1":
-        from .diagnostics import trace, full_precision_decoder
+        from .diagnostics import trace, full_precision_decoder, capture_first_conv, screen_first_conv
         prefix = latent[:, :, :min(int(os.environ.get("SURROUND_WORLDSIGHT_DIAG_FRAMES", "2")), latent.shape[2])]
         if prefix.shape[2] < 1:
             raise ValueError("diagnostic latent prefix must be nonempty")
         wrapped = torch.cat((prefix[..., -pad:], prefix, prefix[..., :pad]), -1) if pad else prefix
         report(stage="diagnostic_start", latent_frames=prefix.shape[2])
-        base, base_trace = trace(decoder, crops, (h,w+2*pad),
-                                lambda: tok.decode(wrapped), False)
+        with capture_first_conv(decoder) as captured:
+            base, base_trace = trace(decoder, crops, (h,w+2*pad),
+                                    lambda: tok.decode(wrapped), False)
         ref_prefix = base[...,y0:y1,x0:x1].float().cpu()
         del base
         reduced, reduced_trace = trace(decoder,crops,(h,w+2*pad),
@@ -207,13 +208,16 @@ def probe(model, latent, full_decode):
         if len(base_trace)!=len(reduced_trace):
             raise RuntimeError("different number of trace calls")
         mismatches = []
-        for a,b in zip(base_trace,reduced_trace):
-            if a[:3]!=b[:3]:
-                raise RuntimeError(f"trace shape or ordering mismatch {a[:3]} {b[:3]}")
-            if a[3]!=b[3]:
-                mismatches.append({"layer":a[0],"chunk":a[1],"compared_shape":a[2]})
+        for baseline_record, roi_record in zip(base_trace,reduced_trace):
+            if baseline_record[:3]!=roi_record[:3]:
+                raise RuntimeError(f"trace shape or ordering mismatch {baseline_record[:3]} {roi_record[:3]}")
+            if baseline_record[3]!=roi_record[3]:
+                mismatches.append({"layer":baseline_record[0],"chunk":baseline_record[1],
+                                   "compared_shape":baseline_record[2]})
         report(stage="trace", compared_calls=len(base_trace),
                mismatched_calls=len(mismatches), first_differences=mismatches[:12])
+        screen_first_conv(decoder,captured,crops[0],report)
+        captured.clear()
         if os.environ.get("SURROUND_WORLDSIGHT_FP32") == "1":
             report(stage="fp32_start")
             with full_precision_decoder(tok.model) as decode_fp32:
