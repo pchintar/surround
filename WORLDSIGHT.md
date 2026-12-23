@@ -22,21 +22,3 @@ Compare stage absolute allocation peaks and incremental peaks, not reserved memo
 The placeholder and render encodes run sequentially; since the render is still encoded, dropping the dummy encode does not necessarily lower the preparation peak. It eliminates dead allocations/work and their associated memory traffic.
 
 Previous exploratory methods and experimental diagnostics are available in Git history, not in the clean inference path.
-
-## Experimental render-encoder memory reduction
-
-On the eager Wan encoder, `SURROUND_RENDER_ENCODER=packed` avoids the full
-cache concatenation before padding, releases previous chunk cache entries
-as they are replaced, and reuses normalization output storage without
-changing the arithmetic order. It leaves all convolution input shapes,
-weights, temporal chunk sizes, rollout and decoding unchanged. This is an
-opt-in experiment, not a verified lossless optimization yet.
-
-Compare separate runs using `SURROUND_RENDER_ENCODER=baseline` and
-`SURROUND_RENDER_ENCODER=packed`, both with `--worldsight --profile` and
-identical input/seed. The render-encode record reports its elapsed time
-and SHA256; overall preparation peak is still measured by the original
-stage profiler. Require identical render and generated latent hashes,
-lower preparation peak and no latency regression before adopting.
-Run `python -m unittest discover -s tests -p test_render_encoder.py -v`
-in the installed environment for padding and norm equivalence tests.
