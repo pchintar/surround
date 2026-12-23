@@ -124,7 +124,12 @@ def prepare(model,data_batch,seed,mode):
 
 
 def rollout(model,mode,**kwargs):
-    with detail(model,("_prefill_kv_cache","_block_velocity","denoise")):
+    if os.environ.get("SURROUND_ACCEL_ATTN")=="1":
+        from .attention_probe import attention_profile
+        context=attention_profile(model,report)
+    else:
+        context=detail(model,("_prefill_kv_cache","_block_velocity","denoise"))
+    with context:
         result,ms=timed(lambda:model._rollout(**kwargs))
     report(stage="rollout",mode=mode,ms=ms)
     # Exact bytes of actual generated latents, outside timing. Matching hashes
