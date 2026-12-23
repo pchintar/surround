@@ -151,8 +151,14 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
         else:
             from contextlib import nullcontext
 
-        with (stage("prepare", True) if profile else nullcontext()):
-            plans, clean, text_tokens, *_ = self._prepare_inference_data(data_batch, seed)
+        accel_mode = os.environ.get("SURROUND_ACCEL_MODE")
+        if accel_mode:
+            from surround.worldsight.accel_probe import prepare as accel_prepare, rollout as accel_rollout
+
+            plans, clean, text_tokens = accel_prepare(self, data_batch, seed, accel_mode)
+        else:
+            with (stage("prepare", True) if profile else nullcontext()):
+                plans, clean, text_tokens, *_ = self._prepare_inference_data(data_batch, seed)
         if clean.batch_size != 1 or len(plans) != 1:
             raise ValueError("autoregressive sampling generates one sample per call")
         # Cache passes pack items one at a time; replaced spatial positions would also switch
@@ -169,10 +175,15 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
             )
         generator = torch.Generator(device=self.tensor_kwargs_fp32["device"])
         generator.manual_seed(seed[0])
-        with torch.no_grad(), (stage("rollout", True) if profile else nullcontext()):
-            latents = self._rollout(
-                text_tokens=text_tokens, plan=plans[0], clean=clean, generator=generator
-            )
+        if accel_mode:
+            with torch.no_grad():
+                latents = accel_rollout(self, accel_mode, text_tokens=text_tokens,
+                                        plan=plans[0], clean=clean, generator=generator)
+        else:
+            with torch.no_grad(), (stage("rollout", True) if profile else nullcontext()):
+                latents = self._rollout(
+                    text_tokens=text_tokens, plan=plans[0], clean=clean, generator=generator
+                )
         return {"vision": [latents.reshape(shape)]}
 
     def _rollout(
