@@ -19,6 +19,7 @@ clip of any length takes memory bounded by the cache window. Sampling uses no gu
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -144,7 +145,14 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
             raise ValueError(
                 f"autoregressive sampling takes one seed per call, got {seed}"
             )
-        plans, clean, text_tokens, *_ = self._prepare_inference_data(data_batch, seed)
+        profile = os.environ.get("SURROUND_WORLDSIGHT") == "1"
+        if profile:
+            from surround.worldsight.probe import stage
+        else:
+            from contextlib import nullcontext
+
+        with (stage("prepare", True) if profile else nullcontext()):
+            plans, clean, text_tokens, *_ = self._prepare_inference_data(data_batch, seed)
         if clean.batch_size != 1 or len(plans) != 1:
             raise ValueError("autoregressive sampling generates one sample per call")
         # Cache passes pack items one at a time; replaced spatial positions would also switch
@@ -161,7 +169,7 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
             )
         generator = torch.Generator(device=self.tensor_kwargs_fp32["device"])
         generator.manual_seed(seed[0])
-        with torch.no_grad():
+        with torch.no_grad(), (stage("rollout", True) if profile else nullcontext()):
             latents = self._rollout(
                 text_tokens=text_tokens, plan=plans[0], clean=clean, generator=generator
             )

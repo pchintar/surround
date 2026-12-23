@@ -18,6 +18,7 @@ encoded, and generated targets decoded, with the seam wrapped (``erp_circular_va
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Mapping, Sequence
 from itertools import accumulate
 from typing import Any, TYPE_CHECKING
@@ -327,12 +328,21 @@ class PointCloudOmniMoTModel(OmniMoTModel):
 
     @torch.no_grad()
     def decode(self, latent: torch.Tensor) -> torch.Tensor:
-        if not self._circular_erp:
-            return super().decode(latent)
-        _require_equirectangular(latent, "circular decoding")
-        return decode_circular(
-            super().decode, latent, self.tokenizer_vision_gen.spatial_compression_factor
-        )
+        decode = super().decode
+
+        def full_decode():
+            if not self._circular_erp:
+                return decode(latent)
+            _require_equirectangular(latent, "circular decoding")
+            return decode_circular(
+                decode, latent, self.tokenizer_vision_gen.spatial_compression_factor
+            )
+
+        if os.environ.get("SURROUND_WORLDSIGHT") == "1":
+            from surround.worldsight.probe import probe
+
+            return probe(self, latent, full_decode)
+        return full_decode()
 
 
 def _require_equirectangular(x: torch.Tensor, use: str) -> None:
