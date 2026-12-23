@@ -1,1 +1,1 @@
-"""Opt-in fixed-viewport VAE feasibility experiment."""
+"""Optional AR preparation and fixed-viewport decoding optimizations."""

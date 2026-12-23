@@ -272,11 +272,6 @@ def _prefix_attention(
     return from_mode_splits(causal_out, output.flatten(-2, -1), packed_query_states)
 
 
-def _concat_kv(context, history, current):
-    """Materialize the original context/history/current order."""
-    return torch.cat([context, *history, current]).unsqueeze(0)
-
-
 def _cached_block_attention(
     packed_query_states: SequencePack,
     packed_key_states: SequencePack,
@@ -302,8 +297,10 @@ def _cached_block_attention(
     history_values = [v for _, v in memory_value.history]
     output = attention(
         queries[:block].unsqueeze(0),
-        _concat_kv(memory_value.context[0], history_keys, keys[:block]),
-        _concat_kv(memory_value.context[1], history_values, values[:block]),
+        torch.cat([memory_value.context[0], *history_keys, keys[:block]]).unsqueeze(0),
+        torch.cat([memory_value.context[1], *history_values, values[:block]]).unsqueeze(
+            0
+        ),
     ).squeeze(0)  # [N_block,H,D]
     # Rows past the block are sequence-pack padding.
     padding = queries.shape[0] - block

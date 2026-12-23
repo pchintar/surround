@@ -38,7 +38,6 @@ from cosmos_framework.model.generator.utils.data_and_condition import (
     GenerationDataClean,
 )
 from torch import nn
-from surround.worldgauge.noise import couple_noise
 from surround.point_cloud_conditioning.kv_cache import (
     BlockKvCache,
     install_kv_cache_attention,
@@ -111,6 +110,19 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
 
     # ------------------------ sampling ------------------------
 
+    def _encode_vision_x0_tokens(
+        self, raw_state_vision, num_vision_items_per_sample, vision_condition_indexes
+    ):
+        if os.environ.get("SURROUND_LEAN_PREPARATION") == "1":
+            from surround.worldsight.prepare import encode_context_and_placeholder
+
+            return encode_context_and_placeholder(
+                self, raw_state_vision, num_vision_items_per_sample, vision_condition_indexes
+            )
+        return super()._encode_vision_x0_tokens(
+            raw_state_vision, num_vision_items_per_sample, vision_condition_indexes
+        )
+
     def generate_samples_from_batch(
         self,
         data_batch: dict[str, Any],
@@ -145,19 +157,14 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
             raise ValueError(
                 f"autoregressive sampling takes one seed per call, got {seed}"
             )
-        profile = os.environ.get("SURROUND_WORLDSIGHT") == "1"
-        if profile:
-            from surround.worldsight.probe import stage
-        else:
-            from contextlib import nullcontext
+        from surround.worldsight.metrics import latent_hash, measure
 
-        accel_mode = os.environ.get("SURROUND_ACCEL_MODE")
-        if accel_mode:
-            from surround.worldsight.accel_probe import prepare as accel_prepare, rollout as accel_rollout
+        with measure("prepare"):
+            if os.environ.get("SURROUND_LEAN_PREPARATION") == "1":
+                from surround.worldsight.prepare import prepare_ar
 
-            plans, clean, text_tokens = accel_prepare(self, data_batch, seed, accel_mode)
-        else:
-            with (stage("prepare", True) if profile else nullcontext()):
+                plans, clean, text_tokens = prepare_ar(self, data_batch, seed)
+            else:
                 plans, clean, text_tokens, *_ = self._prepare_inference_data(data_batch, seed)
         if clean.batch_size != 1 or len(plans) != 1:
             raise ValueError("autoregressive sampling generates one sample per call")
@@ -175,15 +182,11 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
             )
         generator = torch.Generator(device=self.tensor_kwargs_fp32["device"])
         generator.manual_seed(seed[0])
-        if accel_mode:
-            with torch.no_grad():
-                latents = accel_rollout(self, accel_mode, text_tokens=text_tokens,
-                                        plan=plans[0], clean=clean, generator=generator)
-        else:
-            with torch.no_grad(), (stage("rollout", True) if profile else nullcontext()):
-                latents = self._rollout(
-                    text_tokens=text_tokens, plan=plans[0], clean=clean, generator=generator
-                )
+        with torch.no_grad(), measure("rollout"):
+            latents = self._rollout(
+                text_tokens=text_tokens, plan=plans[0], clean=clean, generator=generator
+            )
+        latent_hash(latents)
         return {"vision": [latents.reshape(shape)]}
 
     def _rollout(
@@ -210,7 +213,6 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
                 generator=generator,
                 **self.tensor_kwargs_fp32,
             )
-            latents = couple_noise(latents)
             cache.evict_to_window()
             velocity = partial(
                 self._cached_velocity, cache=cache, plan=plan, clean=clean, start=start
@@ -247,7 +249,6 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
                     dtype=estimate.dtype,
                     device=estimate.device,
                 )
-                noise = couple_noise(noise)
                 latents = (1 - sigmas[step + 1]) * estimate + sigmas[step + 1] * noise
         return estimate
 
@@ -365,4 +366,3 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
         out = self.denoise(net=self.net, data_batch_packed=packed, memory=kv_pass)
         kv_pass.commit()
         return out["preds_vision"][-1]
-

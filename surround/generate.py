@@ -25,6 +25,10 @@ everything else.
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import time
+from unittest.mock import patch
 from pathlib import Path
 
 # Inference settings for one sample on one GPU, as the released checkpoints were validated.
@@ -66,6 +70,10 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, required=True, help="checkpoint folder")
     parser.add_argument("--output", type=Path, required=True, help="output folder")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--lean-preparation", action="store_true", help="skip unused AR target preparation")
+    parser.add_argument("--width-only", action="store_true", help="output the centered ~90 degree ERP crop, not a full panorama")
+    parser.add_argument("--worldsight", action="store_true", help="enable lean preparation and width-only decoding")
+    parser.add_argument("--profile", action="store_true", help="report stage latency and CUDA memory")
     args = parser.parse_args()
     if args.render is None and (args.points is None or args.path is None):
         parser.error("give --points and --path, or --render")
@@ -80,6 +88,10 @@ def main() -> None:
     if not config_file.is_file():
         raise ValueError(f"{args.checkpoint} has no config.json; pass a downloaded checkpoint folder")
     model = "ar" if is_autoregressive_point_cloud_checkpoint(config_file) else "bidir"
+    lean = args.lean_preparation or args.worldsight
+    viewport = args.width_only or args.worldsight
+    if (lean or viewport) and model != "ar":
+        parser.error("WorldSight options require an autoregressive checkpoint")
     prompt_file = Path(args.prompt)
     prompt = prompt_file.read_text() if prompt_file.is_file() else args.prompt
 
@@ -90,15 +102,35 @@ def main() -> None:
     request_file = args.output / "request.jsonl"
     request = build_request(render, args.images, prompt, model, name=f"seed{args.seed}", seed=args.seed)
     write_request(request, request_file)
-    cli.run(
-        [
-            "-i", str(request_file),
-            "-o", str(args.output),
-            "--checkpoint-path", str(args.checkpoint),
-            "--config-file", str(config_file),
-            *_ENGINE_FLAGS,
-        ]
-    )
+    metadata_path = (args.output / request["name"] / "viewport.json").resolve()
+    if not viewport and metadata_path.exists():
+        parser.error("output contains viewport metadata; use a separate directory for full panoramas")
+    flags = {
+        "SURROUND_LEAN_PREPARATION": str(int(lean)),
+        "SURROUND_WIDTH_ONLY": str(int(viewport)),
+        "SURROUND_PROFILE": str(int(args.profile)),
+        "SURROUND_VIEWPORT_METADATA": str(metadata_path) if viewport else "",
+    }
+    t = time.perf_counter()
+    with patch.dict(os.environ, flags):
+        cli.run(
+            [
+                "-i", str(request_file),
+                "-o", str(args.output),
+                "--checkpoint-path", str(args.checkpoint),
+                "--config-file", str(config_file),
+                *_ENGINE_FLAGS,
+            ]
+        )
+    if args.profile:
+        print("SURROUND_PERF " + json.dumps({
+            "stage": "invocation", "ms": 1000 * (time.perf_counter() - t),
+            "lean": lean, "width_only": viewport,
+        }), flush=True)
+    if viewport:
+        if not metadata_path.is_file():
+            raise RuntimeError("WorldSight did not write viewport metadata")
+        print(f"wrote {metadata_path}")
     print(f"wrote {args.output / request['name'] / 'vision.mp4'}")
 
 

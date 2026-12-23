@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import math
 import os
+import json
+from pathlib import Path
 from collections.abc import Mapping, Sequence
 from itertools import accumulate
 from typing import Any, TYPE_CHECKING
@@ -328,21 +330,28 @@ class PointCloudOmniMoTModel(OmniMoTModel):
 
     @torch.no_grad()
     def decode(self, latent: torch.Tensor) -> torch.Tensor:
-        decode = super().decode
+        from surround.worldsight.metrics import measure
 
-        def full_decode():
-            if not self._circular_erp:
-                return decode(latent)
-            _require_equirectangular(latent, "circular decoding")
-            return decode_circular(
-                decode, latent, self.tokenizer_vision_gen.spatial_compression_factor
-            )
+        metadata = None
+        with measure("decode"):
+            if os.environ.get("SURROUND_WIDTH_ONLY") == "1":
+                from surround.worldsight.decode import decode_viewport
 
-        if os.environ.get("SURROUND_WORLDSIGHT") == "1":
-            from surround.worldsight.probe import probe
-
-            return probe(self, latent, full_decode)
-        return full_decode()
+                video, metadata = decode_viewport(self, latent)
+            elif self._circular_erp:
+                _require_equirectangular(latent, "circular decoding")
+                video = decode_circular(
+                    super().decode, latent, self.tokenizer_vision_gen.spatial_compression_factor
+                )
+            else:
+                video = super().decode(latent)
+        if metadata is not None:
+            path = os.environ.get("SURROUND_VIEWPORT_METADATA")
+            if path:
+                destination = Path(path)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(json.dumps(metadata, indent=2) + "\n")
+        return video
 
 
 def _require_equirectangular(x: torch.Tensor, use: str) -> None:
