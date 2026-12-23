@@ -131,6 +131,35 @@ def probe(model, latent, full_decode):
         aa, _, cc, _ = final
         return out[..., y0-2*aa:y1-2*aa, x0-2*cc:x1-2*cc]
 
+    def delayed_roi(start, progressive=True, axis="both"):
+        # Retain the original global dimensions until the chosen boundary.
+        # A one-axis variant keeps the other spatial dimension completely full.
+        regions = []
+        for i,(aa,bb,cc,dd) in enumerate(crops):
+            scale = 2**min(i,3)
+            if axis == "width":
+                aa,bb = 0,h*scale
+            elif axis == "height":
+                cc,dd = 0,(w+2*pad)*scale
+            regions.append((aa,bb,cc,dd))
+        module = decoder.middle[-1] if start == 0 else decoder.upsamples[start-1]
+        handles = [module.register_forward_hook(select(regions[start]))]
+        scale = 2**(3-min(start,3))
+        final = tuple(v*scale for v in regions[start])
+        if progressive:
+            for i in range(start,4):
+                rect = relative_crop(regions[i],regions[i+1],2 if i<3 else 1)
+                handles.append(decoder.upsamples[i].register_forward_hook(select(rect)))
+            final = regions[-1]
+        try:
+            wrapped = torch.cat((latent[..., -pad:], latent, latent[..., :pad]), -1) if pad else latent
+            out = tok.decode(wrapped)
+        finally:
+            for handle in handles:
+                handle.remove()
+        aa,_,cc,_ = final
+        return out[..., y0-2*aa:y1-2*aa,x0-2*cc:x1-2*cc]
+
     def compare(name, prediction, reference):
         if prediction.shape != reference.shape:
             raise RuntimeError(f"Shape mismatch: {prediction.shape} != {reference.shape}")
@@ -154,6 +183,52 @@ def probe(model, latent, full_decode):
                exact_fraction=(diff == 0).float().mean().item(),
                uint8_exact_fraction=(q(prediction)==q(reference)).float().mean().item(),
                **extra)
+
+    if os.environ.get("SURROUND_WORLDSIGHT_FINAL") == "1":
+        from .diagnostics import capture_first_conv, profile_conv_kernels
+        wrapped = torch.cat((latent[..., -pad:], latent, latent[..., :pad]), -1) if pad else latent
+        with capture_first_conv(decoder) as captured:
+            sample = tok.decode(wrapped[:,:,:1])
+        del sample,wrapped
+        profile_conv_kernels(decoder,captured,crop,report)
+        captured.clear()
+        variants = {"full":full_decode,"progressive":lambda: delayed_roi(0)}
+        for i in range(1,5):
+            variants[f"delay{i}_progressive"] = lambda i=i: delayed_roi(i)
+            if i<4:
+                variants[f"delay{i}_fixed"] = lambda i=i: delayed_roi(i,False)
+        variants["width_only"] = lambda: delayed_roi(0,axis="width")
+        variants["height_only"] = lambda: delayed_roi(0,axis="height")
+        # Warm each variant once, retaining identical reference and memory
+        # conditions. Measure the production path without profiling hooks.
+        results = {}
+        for name,fn in variants.items():
+            out = fn()
+            if name == "full":
+                out = out[...,y0:y1,x0-16*pad:x1-16*pad]
+            pred = out.float().cpu()
+            compare(name,pred,ref)
+            results[name] = {
+                "bitwise_equal":torch.equal(pred.contiguous().view(torch.int32),
+                                           ref.contiguous().view(torch.int32)),
+                "max_abs":(pred-ref).abs().max().item(),
+                "ms":[],"peak_mib":[]}
+            del out,pred
+        for i in range(2):
+            order = list(variants)
+            if i: order.reverse()
+            for name in order:
+                out,ms,peak = timed(variants[name])
+                del out
+                results[name]["ms"].append(ms)
+                results[name]["peak_mib"].append(peak)
+        fm = statistics.median(results["full"]["ms"])
+        for name,row in results.items():
+            report(stage="final_audit",variant=name,bitwise_equal=row["bitwise_equal"],
+                   max_abs=row["max_abs"],ms=statistics.median(row["ms"]),
+                   speedup=fm/statistics.median(row["ms"]),
+                   peak_mib=max(row["peak_mib"]))
+        return full
 
     # Check full-vs-full reproducibility and halo sensitivity, and warm all
     # timed variants. Keep the original full result resident throughout.

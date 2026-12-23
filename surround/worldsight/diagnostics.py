@@ -194,3 +194,31 @@ def screen_first_conv(decoder, captured, crop, report):
     report(stage="conv_screen",compared_values=ref.numel(),variants=len(results),
            exact_variants=exact,best_variants=best[:8],
            tight_crop_variants=[r for r in results if r["rect"]==crop])
+
+
+@torch.no_grad()
+def profile_conv_kernels(decoder,captured,crop,report):
+    """Identify CUDA kernels selected by full and cropped first convolutions."""
+    from collections import Counter
+    from torch.profiler import profile, ProfilerActivity
+    target=decoder.upsamples[0].upsamples[0].residual[2]
+    x=captured["x"]
+    a,b,c,d=crop
+    policies={"full":x,"roi":x[...,a:b,c:d].contiguous()}
+    for name,z in policies.items():
+        warm=target(z,None)
+        del warm
+        torch.cuda.synchronize()
+        try:
+            with profile(activities=[ProfilerActivity.CPU,ProfilerActivity.CUDA]) as p:
+                out=target(z,None)
+                torch.cuda.synchronize()
+            kernels=Counter(event.name for event in p.events()
+                            if str(event.device_type).upper().endswith("CUDA"))
+            report(stage="kernel_profile",variant=name,input_shape=list(z.shape),
+                   kernels=dict(kernels))
+            del out
+        except Exception as exc:
+            # CUPTI may be restricted on the cluster; retain the actual
+            # end-to-end correctness and timing experiment in that case.
+            report(stage="kernel_profile_unavailable",variant=name,error=str(exc))
