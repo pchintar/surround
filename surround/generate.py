@@ -28,8 +28,8 @@ import argparse
 import json
 import os
 import time
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 
 # Inference settings for one sample on one GPU, as the released checkpoints were validated.
 _ENGINE_FLAGS = (
@@ -72,7 +72,6 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--lean-preparation", action="store_true", help="skip unused AR target preparation")
     parser.add_argument("--width-only", action="store_true", help="output the centered ~90 degree ERP crop, not a full panorama")
-    parser.add_argument("--worldsight", action="store_true", help="enable lean preparation and width-only decoding")
     parser.add_argument("--profile", action="store_true", help="report stage latency and CUDA memory")
     args = parser.parse_args()
     if args.render is None and (args.points is None or args.path is None):
@@ -88,10 +87,10 @@ def main() -> None:
     if not config_file.is_file():
         raise ValueError(f"{args.checkpoint} has no config.json; pass a downloaded checkpoint folder")
     model = "ar" if is_autoregressive_point_cloud_checkpoint(config_file) else "bidir"
-    lean = args.lean_preparation or args.worldsight
-    viewport = args.width_only or args.worldsight
+    lean = args.lean_preparation
+    viewport = args.width_only
     if (lean or viewport) and model != "ar":
-        parser.error("WorldSight options require an autoregressive checkpoint")
+        parser.error("Optimization options require an autoregressive checkpoint")
     prompt_file = Path(args.prompt)
     prompt = prompt_file.read_text() if prompt_file.is_file() else args.prompt
 
@@ -129,10 +128,11 @@ def main() -> None:
         }), flush=True)
     if viewport:
         if not metadata_path.is_file():
-            raise RuntimeError("WorldSight did not write viewport metadata")
+            raise RuntimeError("Viewport decoding did not write viewport metadata")
         print(f"wrote {metadata_path}")
     print(f"wrote {args.output / request['name'] / 'vision.mp4'}")
 
 
 if __name__ == "__main__":
     main()
+

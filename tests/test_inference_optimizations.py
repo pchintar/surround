@@ -1,6 +1,6 @@
 import unittest
 
-from surround.worldsight.geometry import stage_intervals, viewport_plan, relative_interval
+from surround.inference_optimizations.geometry import stage_intervals, viewport_plan, relative_interval
 
 
 class GeometryTests(unittest.TestCase):
@@ -55,3 +55,4 @@ class GeometryTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

@@ -42,3 +42,4 @@ def latent_hash(latent):
         raw=latent.detach().contiguous().cpu().view(torch.uint8).numpy()
         report(stage="latent_hash",shape=list(latent.shape),dtype=str(latent.dtype),
                sha256=hashlib.sha256(raw).hexdigest())
+

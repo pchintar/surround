@@ -114,7 +114,7 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
         self, raw_state_vision, num_vision_items_per_sample, vision_condition_indexes
     ):
         if os.environ.get("SURROUND_LEAN_PREPARATION") == "1":
-            from surround.worldsight.prepare import encode_context_and_placeholder
+            from surround.inference_optimizations.prepare import encode_context_and_placeholder
 
             return encode_context_and_placeholder(
                 self, raw_state_vision, num_vision_items_per_sample, vision_condition_indexes
@@ -157,11 +157,11 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
             raise ValueError(
                 f"autoregressive sampling takes one seed per call, got {seed}"
             )
-        from surround.worldsight.metrics import latent_hash, measure
+        from surround.inference_optimizations.metrics import latent_hash, measure
 
         with measure("prepare"):
             if os.environ.get("SURROUND_LEAN_PREPARATION") == "1":
-                from surround.worldsight.prepare import prepare_ar
+                from surround.inference_optimizations.prepare import prepare_ar
 
                 plans, clean, text_tokens = prepare_ar(self, data_batch, seed)
             else:
@@ -366,3 +366,4 @@ class PointCloudAutoregressiveModel(PointCloudOmniMoTModel):
         out = self.denoise(net=self.net, data_batch_packed=packed, memory=kv_pass)
         kv_pass.commit()
         return out["preds_vision"][-1]
+

@@ -17,12 +17,12 @@ encoded, and generated targets decoded, with the seam wrapped (``erp_circular_va
 
 from __future__ import annotations
 
+import json
 import math
 import os
-import json
-from pathlib import Path
 from collections.abc import Mapping, Sequence
 from itertools import accumulate
+from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 import torch
@@ -330,12 +330,12 @@ class PointCloudOmniMoTModel(OmniMoTModel):
 
     @torch.no_grad()
     def decode(self, latent: torch.Tensor) -> torch.Tensor:
-        from surround.worldsight.metrics import measure
+        from surround.inference_optimizations.metrics import measure
 
         metadata = None
         with measure("decode"):
             if os.environ.get("SURROUND_WIDTH_ONLY") == "1":
-                from surround.worldsight.decode import decode_viewport
+                from surround.inference_optimizations.decode import decode_viewport
 
                 video, metadata = decode_viewport(self, latent)
             elif self._circular_erp:
@@ -360,3 +360,4 @@ def _require_equirectangular(x: torch.Tensor, use: str) -> None:
         raise ValueError(
             f"{use} expects a 2:1 equirectangular canvas, got {tuple(x.shape)}"
         )
+
